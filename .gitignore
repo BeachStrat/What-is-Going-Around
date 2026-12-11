@@ -4,3 +4,8 @@ npm-debug.log*
 *.log
 .DS_Store
 .data/
+
+# Personal dev tooling (Neon skills + MCP), not part of the app
+.mcp.json
+.claude/
+skills-lock.json
