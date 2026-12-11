@@ -15,8 +15,13 @@ function makePool() {
   if (process.env.DATABASE_URL) {
     const { Pool } = require('pg');
     const local = /localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL);
+    // Encryption is set by the `ssl` option below (TLS with a verified certificate),
+    // so drop sslmode from the URL. Neon's URLs include sslmode=require, which makes
+    // the pg driver print a warning on every start.
+    const url = new URL(process.env.DATABASE_URL);
+    url.searchParams.delete('sslmode');
     return new Pool({
-      connectionString: process.env.DATABASE_URL,
+      connectionString: url.toString(),
       ssl: local ? false : { rejectUnauthorized: true },
       max: 5,
     });
