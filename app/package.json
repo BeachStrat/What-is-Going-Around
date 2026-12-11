@@ -1,0 +1,12 @@
+{
+  "name": "whats-going-around-app",
+  "version": "1.0.0",
+  "description": "Frontend for What's Going Around",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2"
+  }
+}

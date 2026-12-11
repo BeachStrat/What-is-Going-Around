@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>What's Going Around?</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+</head>
+<body>
+  <div id="app">
+    <header>
+      <h1>What's Going Around?</h1>
+      <p class="tagline">Anonymous local illness trend tracking</p>
+    </header>
+
+    <nav class="tabs">
+      <button class="tab active" data-tab="dashboard">Dashboard</button>
+      <button class="tab" data-tab="report">Report Symptoms</button>
+      <button class="tab" data-tab="heatmap">Heat Map</button>
+    </nav>
+
+    <main>
+      <!-- Dashboard Tab -->
+      <section id="tab-dashboard" class="tab-content active">
+        <div class="location-bar">
+          <button id="btn-locate" class="btn-primary">
+            <span class="icon">&#127759;</span> Use My Location
+          </button>
+          <span class="location-or">or</span>
+          <div class="zip-input-wrap">
+            <input type="text" id="dashboard-zip" class="zip-input" placeholder="Enter ZIP code" maxlength="5" inputmode="numeric" pattern="[0-9]*" />
+            <button id="btn-zip-dashboard" class="btn-secondary">Go</button>
+          </div>
+          <span id="location-status" class="location-hint">Enable location or enter a ZIP to see local trends</span>
+        </div>
+
+        <div class="time-filter">
+          <label>Time window:</label>
+          <div class="btn-group">
+            <button class="time-btn" data-window="24h">24h</button>
+            <button class="time-btn active" data-window="72h">3 days</button>
+            <button class="time-btn" data-window="7d">7 days</button>
+          </div>
+        </div>
+
+        <div id="summary-card" class="card summary-card hidden">
+          <p id="summary-text">Loading...</p>
+        </div>
+
+        <div id="trends-container">
+          <div class="placeholder">
+            <div class="placeholder-icon">&#128200;</div>
+            <p>Enable location or enter a ZIP code to see what's going around in your area</p>
+          </div>
+        </div>
+
+        <div id="total-reports" class="total-reports hidden"></div>
+      </section>
+
+      <!-- Report Tab -->
+      <section id="tab-report" class="tab-content">
+        <div class="card">
+          <h2>Report Symptoms</h2>
+          <p class="help-text">Submissions are anonymous. No personal info stored.</p>
+
+          <form id="report-form">
+            <div class="form-group">
+              <label>What symptoms are you experiencing?</label>
+              <div class="symptom-grid" id="symptom-grid">
+                <button type="button" class="symptom-btn" data-symptom="fever">&#129298; Fever</button>
+                <button type="button" class="symptom-btn" data-symptom="cough">&#129325; Cough</button>
+                <button type="button" class="symptom-btn" data-symptom="sore_throat">&#129316; Sore Throat</button>
+                <button type="button" class="symptom-btn" data-symptom="runny_nose">&#129318; Runny Nose</button>
+                <button type="button" class="symptom-btn" data-symptom="fatigue">&#128564; Fatigue</button>
+                <button type="button" class="symptom-btn" data-symptom="headache">&#129326; Headache</button>
+                <button type="button" class="symptom-btn" data-symptom="body_aches">&#129335; Body Aches</button>
+                <button type="button" class="symptom-btn" data-symptom="nausea">&#129314; Nausea</button>
+                <button type="button" class="symptom-btn" data-symptom="vomiting">&#129327; Vomiting</button>
+                <button type="button" class="symptom-btn" data-symptom="diarrhea">&#128168; Diarrhea</button>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>Severity (optional)</label>
+              <div class="btn-group">
+                <button type="button" class="option-btn" data-group="severity" data-value="mild">Mild</button>
+                <button type="button" class="option-btn" data-group="severity" data-value="moderate">Moderate</button>
+                <button type="button" class="option-btn" data-group="severity" data-value="severe">Severe</button>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>How long have you had symptoms? (optional)</label>
+              <div class="btn-group wrap">
+                <button type="button" class="option-btn" data-group="duration" data-value="<24h">&lt; 24 hours</button>
+                <button type="button" class="option-btn" data-group="duration" data-value="1-3d">1–3 days</button>
+                <button type="button" class="option-btn" data-group="duration" data-value="4-7d">4–7 days</button>
+                <button type="button" class="option-btn" data-group="duration" data-value="7+d">7+ days</button>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>Your location</label>
+              <div class="location-bar report-location-bar">
+                <button type="button" id="btn-locate-report" class="btn-primary btn-sm">
+                  <span class="icon">&#127759;</span> Use GPS
+                </button>
+                <span class="location-or">or</span>
+                <div class="zip-input-wrap">
+                  <input type="text" id="report-zip" class="zip-input" placeholder="Enter ZIP code" maxlength="5" inputmode="numeric" pattern="[0-9]*" />
+                  <button type="button" id="btn-zip-report" class="btn-secondary">Go</button>
+                </div>
+              </div>
+              <div id="report-location-status" class="location-hint report-location-hint">A location is required to submit a report.</div>
+            </div>
+
+            <button type="submit" id="btn-submit" class="btn-primary full-width">Submit Report</button>
+          </form>
+
+          <div id="submit-result" class="hidden"></div>
+        </div>
+      </section>
+
+      <!-- Heat Map Tab -->
+      <section id="tab-heatmap" class="tab-content">
+        <div class="heatmap-filters">
+          <div class="heatmap-filter-row">
+            <label>Symptom:</label>
+            <select id="heatmap-symptom" class="select-filter">
+              <option value="">All symptoms</option>
+              <option value="fever">Fever</option>
+              <option value="cough">Cough</option>
+              <option value="sore_throat">Sore Throat</option>
+              <option value="runny_nose">Runny Nose</option>
+              <option value="fatigue">Fatigue</option>
+              <option value="headache">Headache</option>
+              <option value="body_aches">Body Aches</option>
+              <option value="nausea">Nausea</option>
+              <option value="vomiting">Vomiting</option>
+              <option value="diarrhea">Diarrhea</option>
+            </select>
+          </div>
+          <div class="heatmap-filter-row">
+            <label>Time window:</label>
+            <div class="btn-group">
+              <button class="time-btn heatmap-time-btn" data-window="24h">24h</button>
+              <button class="time-btn heatmap-time-btn active" data-window="72h">3 days</button>
+              <button class="time-btn heatmap-time-btn" data-window="7d">7 days</button>
+            </div>
+          </div>
+        </div>
+        <div id="heatmap-container">
+          <div id="map"></div>
+        </div>
+        <div id="heatmap-status" class="heatmap-status hidden"></div>
+      </section>
+    </main>
+
+    <footer>
+      <p>No login required &bull; No exact location stored &bull; 100% anonymous</p>
+    </footer>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
