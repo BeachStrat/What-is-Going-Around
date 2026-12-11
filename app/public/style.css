@@ -446,3 +446,10 @@ footer {
   header h1 { font-size: 1.3rem; }
   #map { height: 320px; }
 }
+
+/* Privacy page */
+.help-text a, footer a, .back-link a { color: var(--primary); }
+.privacy-page h2 { margin-bottom: 10px; }
+.privacy-page p, .privacy-page li { line-height: 1.55; color: var(--text); }
+.privacy-page ul { padding-left: 20px; display: grid; gap: 6px; }
+.back-link { text-align: center; padding: 8px 0 24px; }

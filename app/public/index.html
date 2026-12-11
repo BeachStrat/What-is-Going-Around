@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>What's Going Around?</title>
   <link rel="stylesheet" href="style.css" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
 </head>
 <body>
   <div id="app">
@@ -62,7 +62,7 @@
       <section id="tab-report" class="tab-content">
         <div class="card">
           <h2>Report Symptoms</h2>
-          <p class="help-text">Submissions are anonymous. No personal info stored.</p>
+          <p class="help-text">Anonymous. No name, no account, no exact location. Your phone rounds your location to about 11 km before sending. <a href="/privacy.html">What we keep</a></p>
 
           <form id="report-form">
             <div class="form-group">
@@ -158,12 +158,12 @@
     </main>
 
     <footer>
-      <p>No login required &bull; No exact location stored &bull; 100% anonymous</p>
+      <p>No login &bull; No exact location &bull; Reports deleted after 30 days &bull; <a href="/privacy.html">Privacy</a></p>
     </footer>
   </div>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
+  <script src="/vendor/leaflet/leaflet.js"></script>
+  <script src="/vendor/leaflet-heat/leaflet-heat.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

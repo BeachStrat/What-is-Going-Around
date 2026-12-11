@@ -1,0 +1,28 @@
+{
+  "name": "whats-going-around",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Privacy-first, anonymous local illness trend tracking.",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node server/index.js",
+    "privacy-check": "node scripts/privacy-check.js",
+    "build:zips": "node scripts/build-zip-table.js"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "zipcodes": "^8.0.0"
+  },
+  "dependencies": {
+    "compression": "^1.8.2",
+    "express": "^4.22.3",
+    "express-rate-limit": "^7.5.1",
+    "leaflet": "^1.9.4",
+    "leaflet.heat": "^0.2.0",
+    "pg": "^8.23.1"
+  },
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=20"
+  }
+}

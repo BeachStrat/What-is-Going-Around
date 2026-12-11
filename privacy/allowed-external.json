@@ -1,0 +1,7 @@
+{
+  "_about": "Every outside website the app's pages are allowed to contact. The privacy check fails on any other. Adding a host here is a privacy decision: write down why, and what that host can learn.",
+  "hosts": {
+    "tile.openstreetmap.org": "Map background images on the Heat Map tab. OpenStreetMap sees the visitor's IP address and which map squares are being viewed. No symptoms, ZIP codes or GPS are ever sent to it.",
+    "www.openstreetmap.org": "Copyright link in the map's attribution text. Only contacted if a visitor clicks it."
+  }
+}

@@ -1,4 +1,9 @@
-const API_BASE = '/api-proxy';
+const API_BASE = '';
+
+// PRIVACY: every location is rounded to 1 decimal place (~11 km square) the moment
+// we get it, on the phone. The exact position never leaves the device.
+function coarsen(v) { return Math.round(Number(v) * 10) / 10; }
+const GEO_OPTIONS = { enableHighAccuracy: false, maximumAge: 10 * 60 * 1000, timeout: 15000 };
 
 const state = {
   lat: null,
@@ -42,8 +47,8 @@ function requestLocation() {
   btn.disabled = true;
   navigator.geolocation.getCurrentPosition(
     pos => {
-      state.lat = pos.coords.latitude;
-      state.lng = pos.coords.longitude;
+      state.lat = coarsen(pos.coords.latitude);
+      state.lng = coarsen(pos.coords.longitude);
       btn.innerHTML = '<span class="icon">&#10003;</span> Location set';
       $('#location-status').textContent = 'Showing trends for your area';
       fetchTrends();
@@ -52,7 +57,8 @@ function requestLocation() {
       btn.innerHTML = '<span class="icon">&#127759;</span> Use My Location';
       btn.disabled = false;
       $('#location-status').textContent = 'Could not get location. Try entering a ZIP code.';
-    }
+    },
+    GEO_OPTIONS
   );
 }
 
@@ -74,18 +80,19 @@ function requestReportLocation() {
   btn.disabled = true;
   navigator.geolocation.getCurrentPosition(
     pos => {
-      state.lat = pos.coords.latitude;
-      state.lng = pos.coords.longitude;
+      state.lat = coarsen(pos.coords.latitude);
+      state.lng = coarsen(pos.coords.longitude);
       btn.innerHTML = '<span class="icon">&#10003;</span> GPS set';
       btn.disabled = false;
-      $('#report-location-status').textContent = 'Location set via GPS.';
+      $('#report-location-status').textContent = 'Location set (rounded to about 11 km on your phone).';
       $('#report-location-status').classList.remove('error-hint');
     },
     err => {
       btn.innerHTML = '<span class="icon">&#127759;</span> Use GPS';
       btn.disabled = false;
       $('#report-location-status').textContent = 'Could not get GPS. Try entering a ZIP code.';
-    }
+    },
+    GEO_OPTIONS
   );
 }
 
@@ -108,28 +115,24 @@ async function lookupZip(context) {
   btn.textContent = '...';
 
   try {
-    const res = await fetch(`https://api.zippopotam.us/us/${zip}`);
-    if (!res.ok) {
-      setZipError(context, 'ZIP code not found. Please try another.');
-      btn.disabled = false;
-      btn.textContent = 'Go';
-      return;
-    }
-    const data = await res.json();
-    const place = data.places[0];
-    state.lat = parseFloat(place.latitude);
-    state.lng = parseFloat(place.longitude);
-    const cityState = `${place['place name']}, ${place['state abbreviation']}`;
-
+    // PRIVACY: the ZIP is looked up on the phone, in a table downloaded whole.
+    // The ZIP itself is never sent to us or to anyone else.
+    const area = await findZipArea(zip);
     btn.disabled = false;
     btn.textContent = 'Go';
+    if (!area) {
+      setZipError(context, 'ZIP code not found. Please try another.');
+      return;
+    }
+    state.lat = coarsen(area[0]);
+    state.lng = coarsen(area[1]);
 
     if (context === 'dashboard') {
-      $('#location-status').textContent = `Showing trends for ${cityState}`;
+      $('#location-status').textContent = `Showing trends near ZIP ${zip}`;
       $('#location-status').classList.remove('error-hint');
       fetchTrends();
     } else {
-      $('#report-location-status').textContent = `Location set to ${cityState}`;
+      $('#report-location-status').textContent = `Location set near ZIP ${zip} (only the ~11 km area is sent)`;
       $('#report-location-status').classList.remove('error-hint');
     }
   } catch (err) {
@@ -137,6 +140,22 @@ async function lookupZip(context) {
     btn.disabled = false;
     btn.textContent = 'Go';
   }
+}
+
+let zipTable = null; // { zip: [lat, lng] }, built once from /zip-areas.json
+async function findZipArea(zip) {
+  if (!zipTable) {
+    const res = await fetch('/zip-areas.json');
+    if (!res.ok) throw new Error('zip table');
+    const cells = await res.json();
+    zipTable = {};
+    for (const key of Object.keys(cells)) {
+      const ll = key.split(',').map(Number);
+      const zips = cells[key];
+      for (let i = 0; i < zips.length; i += 5) zipTable[zips.slice(i, i + 5)] = ll;
+    }
+  }
+  return zipTable[zip] || null;
 }
 
 function setZipError(context, msg) {
@@ -198,8 +217,10 @@ function directionIcon(d) {
 function renderTrends(data) {
   const container = $('#trends-container');
 
-  if (data.trends.length === 0) {
-    container.innerHTML = '<div class="placeholder"><div class="placeholder-icon">&#128994;</div><p>No reports in your area for this time window. All clear!</p></div>';
+  if (data.enoughData === false) {
+    container.innerHTML = '<div class="placeholder"><div class="placeholder-icon">&#128101;</div><p>To protect privacy, trends only appear once at least 5 people nearby have reported.</p></div>';
+  } else if (data.trends.length === 0) {
+    container.innerHTML = '<div class="placeholder"><div class="placeholder-icon">&#128994;</div><p>No single symptom stands out near you right now.</p></div>';
   } else {
     container.innerHTML = data.trends.map(t => `
       <div class="trend-card">
@@ -219,7 +240,7 @@ function renderTrends(data) {
     $('#summary-card').classList.remove('hidden');
   }
 
-  if (data.totalReports > 0) {
+  if (data.enoughData !== false && data.totalReports > 0) {
     $('#total-reports').textContent = `${data.totalReports} total report${data.totalReports === 1 ? '' : 's'} in your area`;
     $('#total-reports').classList.remove('hidden');
   }
@@ -313,9 +334,7 @@ function resetForm() {
   state.duration = null;
   $$('.symptom-btn').forEach(b => b.classList.remove('selected'));
   $$('.option-btn').forEach(b => b.classList.remove('active'));
-  $('#report-location-status').textContent = 'A location is required to submit a report.';
-  $('#report-location-status').classList.remove('error-hint');
-  $('#btn-locate-report').innerHTML = '<span class="icon">&#127759;</span> Use GPS';
+  // Location stays set (it's only the coarse ~11 km area) so a second report is quick.
 }
 
 // Heatmap
@@ -346,7 +365,7 @@ function initHeatmap() {
 
   leafletMap = L.map('map').setView([39.5, -98.35], 4);
 
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     maxZoom: 18
   }).addTo(leafletMap);
@@ -377,7 +396,7 @@ async function fetchHeatmapData() {
   }
 
   if (data.points.length === 0) {
-    statusEl.textContent = 'No reports found for this filter. Try a wider time window.';
+    statusEl.textContent = `Nothing to show yet. To protect privacy, an area only appears once it has ${data.minGroup || 5}+ reports.`;
     return;
   }
 

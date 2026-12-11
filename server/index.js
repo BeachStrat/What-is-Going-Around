@@ -1,212 +1,219 @@
+/*
+ * What's Going Around? — one server for the web page and the API.
+ *
+ * PRIVACY RULES THIS FILE FOLLOWS (checked by `npm run privacy-check`):
+ *  - Never log requests, bodies, IPs, headers or locations.
+ *  - Never store anything except: hour, ~11 km square, symptoms, severity, duration.
+ *  - Reject exact coordinates: the phone must round them first.
+ *  - Never show the public any group smaller than MIN_GROUP reports.
+ *  - The spam limiter only ever holds a scrambled (hashed) IP, in memory, for 15 min.
+ */
+'use strict';
+const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
-const cors = require('cors');
+const compression = require('compression');
 const rateLimit = require('express-rate-limit');
-const { v4: uuidv4 } = require('uuid');
-const { pool, initDb } = require('./db');
+const { pool, initDb, purgeOldReports } = require('./db');
 
-const app = express();
-const PORT = process.env.PORT || 8000;
-
-app.use(cors());
-app.use(express.json());
-
-const submitLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 10,
-  message: { error: 'Too many submissions, please try again later.' }
-});
+const PORT = Number(process.env.PORT) || 5000;
+const PUBLIC_DIR = path.join(__dirname, '..', 'app', 'public');
+const MIN_GROUP = 5;      // smallest number of reports the public may ever see
+const AREA_RADIUS = 0.3;  // dashboard area: about ±33 km around the chosen square
 
 const VALID_SYMPTOMS = [
   'fever', 'cough', 'sore_throat', 'runny_nose', 'fatigue',
-  'headache', 'body_aches', 'nausea', 'vomiting', 'diarrhea'
+  'headache', 'body_aches', 'nausea', 'vomiting', 'diarrhea',
 ];
 const VALID_SEVERITIES = ['mild', 'moderate', 'severe'];
 const VALID_DURATIONS = ['<24h', '1-3d', '4-7d', '7+d'];
+const WINDOW_HOURS = { '24h': 24, '72h': 72, '7d': 168 };
 
-app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok' });
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1); // Render's load balancer sits in front of us
+
+// ---- Browser lockdown: the page may only talk to us (and the map images).
+app.use((req, res, next) => {
+  res.setHeader('Content-Security-Policy', [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: https://tile.openstreetmap.org",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+    "form-action 'self'",
+  ].join('; '));
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(), microphone=(), interest-cohort=()');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  next();
+});
+app.use(compression());
+app.use(express.json({ limit: '2kb' }));
+
+// ---- Spam limiter. The key is a scrambled IP using a secret that changes on
+// every restart, so even the in-memory key can't be turned back into an IP.
+const LIMITER_SECRET = crypto.randomBytes(32);
+const submitLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => crypto.createHmac('sha256', LIMITER_SECRET).update(String(req.ip)).digest('hex').slice(0, 32),
+  message: { error: 'Too many reports from this connection. Please try again later.' },
 });
 
-app.post('/api/reports', submitLimiter, async (req, res) => {
-  const { lat, lng, symptoms, severity, duration } = req.body;
+// ---- helpers
+const isCoarse = (v, max) =>
+  typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= max &&
+  Math.abs(v * 10 - Math.round(v * 10)) < 1e-6;
+const wrap = fn => (req, res, next) => fn(req, res, next).catch(next);
 
-  if (!lat || !lng || !symptoms || !Array.isArray(symptoms) || symptoms.length === 0) {
-    return res.status(400).json({ error: 'Missing required fields: lat, lng, symptoms' });
+app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
+
+app.post('/api/reports', submitLimiter, wrap(async (req, res) => {
+  // Only these five fields are ever read. Anything else sent is ignored.
+  const { lat, lng, symptoms, severity, duration } = req.body || {};
+
+  if (!isCoarse(lat, 90) || !isCoarse(lng, 180)) {
+    return res.status(400).json({ error: 'Location must be rounded to one decimal place before sending.' });
+  }
+  if (!Array.isArray(symptoms) || symptoms.length === 0 || symptoms.length > VALID_SYMPTOMS.length ||
+      !symptoms.every(s => VALID_SYMPTOMS.includes(s))) {
+    return res.status(400).json({ error: 'Please choose symptoms from the list.' });
+  }
+  if (severity != null && !VALID_SEVERITIES.includes(severity)) {
+    return res.status(400).json({ error: 'Invalid severity.' });
+  }
+  if (duration != null && !VALID_DURATIONS.includes(duration)) {
+    return res.status(400).json({ error: 'Invalid duration.' });
   }
 
-  const invalidSymptoms = symptoms.filter(s => !VALID_SYMPTOMS.includes(s));
-  if (invalidSymptoms.length > 0) {
-    return res.status(400).json({ error: `Invalid symptoms: ${invalidSymptoms.join(', ')}` });
-  }
-  if (severity && !VALID_SEVERITIES.includes(severity)) {
-    return res.status(400).json({ error: 'Invalid severity' });
-  }
-  if (duration && !VALID_DURATIONS.includes(duration)) {
-    return res.status(400).json({ error: 'Invalid duration' });
-  }
-
-  const roundedLat = Math.round(lat * 10) / 10;
-  const roundedLng = Math.round(lng * 10) / 10;
-
-  const id = uuidv4();
   await pool.query(
-    `INSERT INTO reports (id, lat, lng, symptoms, severity, duration)
-     VALUES ($1, $2, $3, $4, $5, $6)`,
-    [id, roundedLat, roundedLng, symptoms, severity || null, duration || null]
+    `INSERT INTO reports (lat, lng, symptoms, severity, duration) VALUES ($1, $2, $3, $4, $5)`,
+    [lat, lng, [...new Set(symptoms)], severity || null, duration || null]
   );
+  res.status(201).json({ success: true });
+}));
 
-  res.json({ success: true, id });
-});
+app.get('/api/trends', wrap(async (req, res) => {
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+  if (!isCoarse(lat, 90) || !isCoarse(lng, 180)) {
+    return res.status(400).json({ error: 'Location must be rounded to one decimal place.' });
+  }
+  const timeWindow = WINDOW_HOURS[req.query.window] ? req.query.window : '72h';
+  const hours = WINDOW_HOURS[timeWindow];
+  const box = [lat - AREA_RADIUS, lat + AREA_RADIUS, lng - AREA_RADIUS, lng + AREA_RADIUS];
 
-app.get('/api/trends', async (req, res) => {
-  const { lat, lng, window: timeWindow = '72h' } = req.query;
+  const total = (await pool.query(
+    `SELECT count(*)::int AS n FROM reports
+      WHERE lat BETWEEN $1 AND $2 AND lng BETWEEN $3 AND $4
+        AND reported_hour > now() - make_interval(hours => $5)`,
+    [...box, hours]
+  )).rows[0].n;
 
-  if (!lat || !lng) {
-    return res.status(400).json({ error: 'Missing lat and lng' });
+  if (total < MIN_GROUP) {
+    return res.json({
+      enoughData: false, trends: [], totalReports: null, window: timeWindow,
+      summary: 'Not enough reports near you yet to show a trend. Every anonymous report helps your neighbors.',
+    });
   }
 
-  const parsedLat = parseFloat(lat);
-  const parsedLng = parseFloat(lng);
-  const radius = 1.0;
+  const counts = (await pool.query(
+    `SELECT s AS symptom,
+            count(*) FILTER (WHERE reported_hour >  now() - make_interval(hours => $5))::int AS current,
+            count(*) FILTER (WHERE reported_hour <= now() - make_interval(hours => $5))::int AS previous
+       FROM reports, unnest(symptoms) AS s
+      WHERE lat BETWEEN $1 AND $2 AND lng BETWEEN $3 AND $4
+        AND reported_hour > now() - make_interval(hours => $5 * 2)
+      GROUP BY s`,
+    [...box, hours]
+  )).rows;
 
-  const windowHours = { '24h': 24, '72h': 72, '7d': 168 }[timeWindow] || 72;
-  const prevWindowHours = windowHours * 2;
+  const trends = counts
+    .filter(r => r.current >= MIN_GROUP)
+    .map(r => ({ symptom: r.symptom, count: r.current, direction: direction(r.current, r.previous) }))
+    .sort((a, b) => b.count - a.count);
 
-  const [currentResult, previousResult] = await Promise.all([
-    pool.query(
-      `SELECT unnest(symptoms) as symptom, COUNT(*) as count
+  res.json({ enoughData: true, trends, totalReports: total, window: timeWindow, summary: summarize(trends, timeWindow, total) });
+}));
+
+app.get('/api/heatmap', wrap(async (req, res) => {
+  const timeWindow = WINDOW_HOURS[req.query.window] ? req.query.window : '72h';
+  const symptom = VALID_SYMPTOMS.includes(req.query.symptom) ? req.query.symptom : null;
+
+  const rows = (await pool.query(
+    `SELECT lat, lng,
+            sum(CASE severity WHEN 'severe' THEN 2.0 WHEN 'moderate' THEN 1.5 ELSE 1.0 END *
+                CASE duration WHEN '7+d' THEN 2.0 WHEN '4-7d' THEN 1.6 WHEN '1-3d' THEN 1.3 ELSE 1.0 END) AS weight
        FROM reports
-       WHERE lat BETWEEN $1 AND $2
-         AND lng BETWEEN $3 AND $4
-         AND timestamp > NOW() - INTERVAL '${windowHours} hours'
-       GROUP BY symptom
-       ORDER BY count DESC`,
-      [parsedLat - radius, parsedLat + radius, parsedLng - radius, parsedLng + radius]
-    ),
-    pool.query(
-      `SELECT unnest(symptoms) as symptom, COUNT(*) as count
-       FROM reports
-       WHERE lat BETWEEN $1 AND $2
-         AND lng BETWEEN $3 AND $4
-         AND timestamp > NOW() - INTERVAL '${prevWindowHours} hours'
-         AND timestamp <= NOW() - INTERVAL '${windowHours} hours'
-       GROUP BY symptom`,
-      [parsedLat - radius, parsedLat + radius, parsedLng - radius, parsedLng + radius]
-    )
-  ]);
+      WHERE reported_hour > now() - make_interval(hours => $1)
+        AND ($2::text IS NULL OR $2::text = ANY(symptoms))
+      GROUP BY lat, lng
+     HAVING count(*) >= $3`,
+    [WINDOW_HOURS[timeWindow], symptom, MIN_GROUP]
+  )).rows;
 
-  const prevMap = {};
-  for (const row of previousResult.rows) {
-    prevMap[row.symptom] = parseInt(row.count);
-  }
-
-  const trends = currentResult.rows.map(row => {
-    const current = parseInt(row.count);
-    const prev = prevMap[row.symptom] || 0;
-    let direction = 'stable';
-    if (prev === 0 && current > 0) direction = 'rising';
-    else if (current > prev * 1.2) direction = 'rising';
-    else if (current < prev * 0.8) direction = 'decreasing';
-    return { symptom: row.symptom, count: current, direction };
+  res.json({
+    minGroup: MIN_GROUP,
+    points: rows.map(r => ({ lat: Number(r.lat), lng: Number(r.lng), weight: Number(r.weight) })),
   });
+}));
 
-  const totalReports = (await pool.query(
-    `SELECT COUNT(*) as count FROM reports
-     WHERE lat BETWEEN $1 AND $2
-       AND lng BETWEEN $3 AND $4
-       AND timestamp > NOW() - INTERVAL '${windowHours} hours'`,
-    [parsedLat - radius, parsedLat + radius, parsedLng - radius, parsedLng + radius]
-  )).rows[0].count;
+app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
-  const summary = generateSummary(trends, timeWindow, parseInt(totalReports));
+// ---- Web page + map library (served from here, not from an outside website)
+const vendorDir = pkg => path.join(path.dirname(require.resolve(`${pkg}/package.json`)), 'dist');
+app.use('/vendor/leaflet', express.static(vendorDir('leaflet')));
+app.use('/vendor/leaflet-heat', express.static(vendorDir('leaflet.heat')));
+app.use(express.static(PUBLIC_DIR));
+app.get('*', (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'index.html')));
 
-  res.json({ trends, summary, totalReports: parseInt(totalReports), window: timeWindow });
+// ---- Errors: log only a short code, never the request or the data in it.
+app.use((err, req, res, next) => {
+  const tooBig = err && err.type === 'entity.too.large';
+  const badJson = err && err.type === 'entity.parse.failed';
+  if (!tooBig && !badJson) console.error('API error:', (err && err.code) || 'unknown');
+  res.status(tooBig ? 413 : badJson ? 400 : 500).json({ error: tooBig || badJson ? 'Bad request.' : 'Something went wrong.' });
 });
 
-app.get('/api/heatmap', async (req, res) => {
-  const { symptom, window: timeWindow = '72h' } = req.query;
-
-  const windowHours = { '24h': 24, '72h': 72, '7d': 168 }[timeWindow] || 72;
-
-  const severityWeight = `
-    CASE severity
-      WHEN 'severe' THEN 2.0
-      WHEN 'moderate' THEN 1.5
-      ELSE 1.0
-    END
-  `;
-
-  const durationWeight = `
-    CASE duration
-      WHEN '7+d' THEN 2.0
-      WHEN '4-7d' THEN 1.6
-      WHEN '1-3d' THEN 1.3
-      ELSE 1.0
-    END
-  `;
-
-  let query;
-  let params;
-
-  if (symptom && VALID_SYMPTOMS.includes(symptom)) {
-    query = `
-      SELECT lat, lng,
-             SUM((${severityWeight}) * (${durationWeight})) AS weight
-      FROM reports
-      WHERE timestamp > NOW() - INTERVAL '${windowHours} hours'
-        AND $1 = ANY(symptoms)
-      GROUP BY lat, lng
-    `;
-    params = [symptom];
-  } else {
-    query = `
-      SELECT lat, lng,
-             SUM((${severityWeight}) * (${durationWeight})) AS weight
-      FROM reports
-      WHERE timestamp > NOW() - INTERVAL '${windowHours} hours'
-      GROUP BY lat, lng
-    `;
-    params = [];
-  }
-
-  const result = await pool.query(query, params);
-
-  const points = result.rows.map(row => ({
-    lat: parseFloat(row.lat),
-    lng: parseFloat(row.lng),
-    weight: parseFloat(row.weight)
-  }));
-
-  res.json({ points });
-});
-
-function generateSummary(trends, timeWindow, totalReports) {
-  if (totalReports === 0) {
-    return 'No illness reports in your area recently. That\'s a good sign!';
-  }
-
-  const windowLabel = { '24h': 'the past 24 hours', '72h': 'the past 3 days', '7d': 'the past week' }[timeWindow] || 'recently';
-  const risingSymptoms = trends.filter(t => t.direction === 'rising').slice(0, 3);
-  const topSymptoms = trends.slice(0, 3);
-
-  const symptomLabel = (s) => s.replace(/_/g, ' ');
-
-  if (risingSymptoms.length > 0) {
-    const names = risingSymptoms.map(t => symptomLabel(t.symptom)).join(' and ');
-    return `${names.charAt(0).toUpperCase() + names.slice(1)} ${risingSymptoms.length === 1 ? 'is' : 'are'} increasing in your area over ${windowLabel}. ${totalReports} report${totalReports === 1 ? '' : 's'} submitted.`;
-  } else if (topSymptoms.length > 0) {
-    const names = topSymptoms.map(t => symptomLabel(t.symptom)).join(', ');
-    return `The most reported symptoms in your area over ${windowLabel} are ${names}. ${totalReports} report${totalReports === 1 ? '' : 's'} submitted.`;
-  }
-
-  return `${totalReports} illness report${totalReports === 1 ? '' : 's'} in your area over ${windowLabel}.`;
+// ---- trend helpers
+function direction(current, previous) {
+  if (current >= previous * 1.25 && current - previous >= 3) return 'rising';
+  if (current <= previous * 0.75 && previous - current >= 3) return 'decreasing';
+  return 'stable';
 }
 
-initDb().then(() => {
-  app.listen(PORT, 'localhost', () => {
-    console.log(`API server running on http://localhost:${PORT}`);
-  });
-}).catch(err => {
-  console.error('Failed to initialize database:', err);
-  process.exit(1);
-});
+function summarize(trends, timeWindow, total) {
+  const when = { '24h': 'the past 24 hours', '72h': 'the past 3 days', '7d': 'the past week' }[timeWindow];
+  const label = s => s.replace(/_/g, ' ');
+  const join = names => names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0];
+  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+  const rising = trends.filter(t => t.direction === 'rising').slice(0, 3).map(t => label(t.symptom));
+  if (rising.length) {
+    return `${cap(join(rising))} ${rising.length === 1 ? 'is' : 'are'} increasing near you over ${when}.`;
+  }
+  if (trends.length) {
+    return `The most reported symptoms near you over ${when}: ${join(trends.slice(0, 3).map(t => label(t.symptom)))}.`;
+  }
+  return `${total} reports near you over ${when}, but no single symptom stands out yet.`;
+}
+
+// ---- start
+const handle = { app, server: null };
+handle.ready = initDb()
+  .then(() => purgeOldReports())
+  .then(() => {
+    handle.server = app.listen(PORT, () => {
+      if (process.env.NODE_ENV !== 'test') console.log(`What's Going Around running on port ${PORT}`);
+    });
+    setInterval(() => purgeOldReports().catch(() => console.error('Purge failed')), 60 * 60 * 1000).unref();
+  })
+  // Startup errors come from setup, never from a visitor's request, so the message is safe to show.
+  .catch((err) => { console.error('Database setup failed:', err && err.message); process.exit(1); });
+
+module.exports = handle;
