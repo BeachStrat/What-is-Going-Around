@@ -34,72 +34,57 @@ document.querySelectorAll('.tab').forEach(tab => {
   });
 });
 
-// Dashboard GPS button
-$('#btn-locate').addEventListener('click', requestLocation);
+// ---- Location: ONE shared location for both tabs, always shown on both,
+// so a report never silently goes to an area the parent looked up for someone else.
+const GPS_LABEL = '<span class="icon">&#127759;</span> ';
 
-function requestLocation() {
+function applyLocation(lat, lng, where, from) {
+  state.lat = coarsen(lat);
+  state.lng = coarsen(lng);
+  $('#location-status').textContent = `Showing trends ${where}`;
+  $('#report-location-status').textContent = `Reporting ${where} (only the ~11 km area is sent)`;
+  ['#location-status', '#report-location-status'].forEach(s => $(s).classList.remove('error-hint'));
+  $('#btn-locate').innerHTML = GPS_LABEL + 'Update My Location';
+  $('#btn-locate-report').innerHTML = GPS_LABEL + 'Update GPS';
+  // Keep the dashboard in step if the location was changed from the report tab.
+  if (from === 'dashboard' || !$('#summary-card').classList.contains('hidden')) fetchTrends();
+}
+
+function useGps(context) {
+  const btn = context === 'dashboard' ? $('#btn-locate') : $('#btn-locate-report');
+  const statusEl = context === 'dashboard' ? $('#location-status') : $('#report-location-status');
   if (!navigator.geolocation) {
-    $('#location-status').textContent = 'Geolocation not supported';
+    statusEl.textContent = 'Location is not available on this device. Try a ZIP code.';
     return;
   }
-  const btn = $('#btn-locate');
+  const label = btn.innerHTML;
   btn.innerHTML = '...locating';
   btn.disabled = true;
   navigator.geolocation.getCurrentPosition(
     pos => {
-      state.lat = coarsen(pos.coords.latitude);
-      state.lng = coarsen(pos.coords.longitude);
-      btn.innerHTML = '<span class="icon">&#10003;</span> Location set';
-      $('#location-status').textContent = 'Showing trends for your area';
-      fetchTrends();
+      btn.disabled = false;
+      applyLocation(coarsen(pos.coords.latitude), coarsen(pos.coords.longitude), 'for your area', context);
     },
     err => {
-      btn.innerHTML = '<span class="icon">&#127759;</span> Use My Location';
+      btn.innerHTML = label;
       btn.disabled = false;
-      $('#location-status').textContent = 'Could not get location. Try entering a ZIP code.';
+      statusEl.textContent = 'Could not get your location. Try entering a ZIP code.';
+      statusEl.classList.add('error-hint');
     },
     GEO_OPTIONS
   );
 }
 
-// Dashboard ZIP lookup
-$('#btn-zip-dashboard').addEventListener('click', () => lookupZip('dashboard'));
-$('#dashboard-zip').addEventListener('keydown', e => { if (e.key === 'Enter') lookupZip('dashboard'); });
-$('#dashboard-zip').addEventListener('blur', () => { if ($('#dashboard-zip').value.trim().length === 5) lookupZip('dashboard'); });
+$('#btn-locate').addEventListener('click', () => useGps('dashboard'));
+$('#btn-locate-report').addEventListener('click', () => useGps('report'));
 
-// Report GPS button
-$('#btn-locate-report').addEventListener('click', requestReportLocation);
-
-function requestReportLocation() {
-  if (!navigator.geolocation) {
-    $('#report-location-status').textContent = 'Geolocation not supported';
-    return;
-  }
-  const btn = $('#btn-locate-report');
-  btn.innerHTML = '...locating';
-  btn.disabled = true;
-  navigator.geolocation.getCurrentPosition(
-    pos => {
-      state.lat = coarsen(pos.coords.latitude);
-      state.lng = coarsen(pos.coords.longitude);
-      btn.innerHTML = '<span class="icon">&#10003;</span> GPS set';
-      btn.disabled = false;
-      $('#report-location-status').textContent = 'Location set (rounded to about 11 km on your phone).';
-      $('#report-location-status').classList.remove('error-hint');
-    },
-    err => {
-      btn.innerHTML = '<span class="icon">&#127759;</span> Use GPS';
-      btn.disabled = false;
-      $('#report-location-status').textContent = 'Could not get GPS. Try entering a ZIP code.';
-    },
-    GEO_OPTIONS
-  );
-}
-
-// Report ZIP lookup
-$('#btn-zip-report').addEventListener('click', () => lookupZip('report'));
-$('#report-zip').addEventListener('keydown', e => { if (e.key === 'Enter') lookupZip('report'); });
-$('#report-zip').addEventListener('blur', () => { if ($('#report-zip').value.trim().length === 5) lookupZip('report'); });
+// ZIP boxes: digits only, look up on Enter, Go, or when 5 digits are typed and the box loses focus.
+[['dashboard', '#dashboard-zip', '#btn-zip-dashboard'], ['report', '#report-zip', '#btn-zip-report']].forEach(([context, input, button]) => {
+  $(input).addEventListener('input', () => { $(input).value = $(input).value.replace(/\D/g, '').slice(0, 5); });
+  $(input).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); lookupZip(context); } });
+  $(input).addEventListener('blur', () => { if ($(input).value.length === 5) lookupZip(context); });
+  $(button).addEventListener('click', () => lookupZip(context));
+});
 
 async function lookupZip(context) {
   const input = context === 'dashboard' ? $('#dashboard-zip') : $('#report-zip');
@@ -124,17 +109,10 @@ async function lookupZip(context) {
       setZipError(context, 'ZIP code not found. Please try another.');
       return;
     }
-    state.lat = coarsen(area[0]);
-    state.lng = coarsen(area[1]);
-
-    if (context === 'dashboard') {
-      $('#location-status').textContent = `Showing trends near ZIP ${zip}`;
-      $('#location-status').classList.remove('error-hint');
-      fetchTrends();
-    } else {
-      $('#report-location-status').textContent = `Location set near ZIP ${zip} (only the ~11 km area is sent)`;
-      $('#report-location-status').classList.remove('error-hint');
-    }
+    // Show the same ZIP in both boxes so it's clear where reports go.
+    $('#dashboard-zip').value = zip;
+    $('#report-zip').value = zip;
+    applyLocation(coarsen(area[0]), coarsen(area[1]), `near ZIP ${zip}`, context);
   } catch (err) {
     setZipError(context, 'Could not look up ZIP code. Please try again.');
     btn.disabled = false;
@@ -159,13 +137,15 @@ async function findZipArea(zip) {
 }
 
 function setZipError(context, msg) {
-  if (context === 'dashboard') {
-    $('#location-status').textContent = msg;
-    $('#location-status').classList.add('error-hint');
-  } else {
-    $('#report-location-status').textContent = msg;
-    $('#report-location-status').classList.add('error-hint');
-  }
+  // A bad ZIP clears the location, so an old one is never used by mistake.
+  state.lat = null;
+  state.lng = null;
+  const mine = context === 'dashboard' ? '#location-status' : '#report-location-status';
+  const other = context === 'dashboard' ? '#report-location-status' : '#location-status';
+  $(mine).textContent = msg;
+  $(mine).classList.add('error-hint');
+  $(other).textContent = 'No location set. Use GPS or enter a ZIP code.';
+  $(other).classList.remove('error-hint');
 }
 
 // Dashboard time window buttons
@@ -202,10 +182,10 @@ async function fetchTrends() {
 
 function symptomLabel(s) {
   const labels = {
-    fever: '&#129298; Fever', cough: '&#129325; Cough', sore_throat: '&#129316; Sore Throat',
-    runny_nose: '&#129318; Runny Nose', fatigue: '&#128564; Fatigue', headache: '&#129326; Headache',
-    body_aches: '&#129335; Body Aches', nausea: '&#129314; Nausea', vomiting: '&#129327; Vomiting',
-    diarrhea: '&#128168; Diarrhea'
+    fever: '&#129298; Fever', cough: '&#128567; Cough', sore_throat: '&#128547; Sore Throat',
+    runny_nose: '&#129319; Runny Nose', fatigue: '&#128564; Fatigue', headache: '&#129301; Headache',
+    body_aches: '&#128553; Body Aches', nausea: '&#129314; Nausea', vomiting: '&#129326; Vomiting',
+    diarrhea: '&#128701; Diarrhea'
   };
   return labels[s] || s.replace(/_/g, ' ');
 }

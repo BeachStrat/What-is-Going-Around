@@ -442,7 +442,9 @@ footer {
 }
 
 @media (max-width: 400px) {
-  .symptom-grid { grid-template-columns: 1fr; }
+  /* Keep two columns of symptoms on phones so Submit stays close (fast reporting). */
+  .symptom-btn { padding: 10px 8px; font-size: 0.9rem; }
+  .tab { padding: 14px 4px; font-size: 0.85rem; white-space: nowrap; }
   header h1 { font-size: 1.3rem; }
   #map { height: 320px; }
 }
