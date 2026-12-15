@@ -6,7 +6,8 @@
  *  - Never store anything except: hour, ~11 km square, symptoms, severity, duration.
  *  - Reject exact coordinates: the phone must round them first.
  *  - Never show the public any group smaller than MIN_GROUP reports.
- *  - The spam limiter only ever holds a scrambled (hashed) IP, in memory, for 15 min.
+ *  - Never send exact counts: only rough ones like "5-9", on the list AND the map.
+ *  - The spam limiter only ever holds a scrambled (hashed) IP, in memory, for 2 hours at most.
  */
 'use strict';
 const path = require('path');
@@ -19,6 +20,8 @@ const { pool, initDb, purgeOldReports } = require('./db');
 const PORT = Number(process.env.PORT) || 5000;
 const PUBLIC_DIR = path.join(__dirname, '..', 'app', 'public');
 const MIN_GROUP = 5;      // smallest number of reports the public may ever see
+const COUNT_BANDS = [MIN_GROUP, 10, 20, 50, 100]; // where each rough count starts: 5-9, 10-19, ... 100+
+const REPORTS_PER_HOUR = 3; // per internet connection
 const AREA_RADIUS = 0.3;  // dashboard area: about ±33 km around the chosen square
 
 const VALID_SYMPTOMS = [
@@ -57,19 +60,34 @@ app.use(express.json({ limit: '2kb' }));
 // ---- Spam limiter. The key is a scrambled IP using a secret that changes on
 // every restart, so even the in-memory key can't be turned back into an IP.
 const LIMITER_SECRET = crypto.randomBytes(32);
+// Cloudflare sits in front of Render and always sets CF-Connecting-IP itself, so a
+// visitor can't fake it. Without it, two families behind the same proxy could end up
+// sharing one allowance. Used only to make the scrambled key below.
+const connectionOf = (req) => String(req.get('cf-connecting-ip') || req.ip);
 const submitLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 10,
+  windowMs: 60 * 60 * 1000,
+  limit: REPORTS_PER_HOUR,
+  // If WE fail (a 5xx error), don't use up the parent's allowance.
+  skipFailedRequests: true,
+  requestWasSuccessful: (req, res) => res.statusCode < 500,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
-  keyGenerator: (req) => crypto.createHmac('sha256', LIMITER_SECRET).update(String(req.ip)).digest('hex').slice(0, 32),
-  message: { error: 'Too many reports from this connection. Please try again later.' },
+  keyGenerator: (req) => crypto.createHmac('sha256', LIMITER_SECRET).update(connectionOf(req)).digest('hex').slice(0, 32),
+  message: { error: `To keep results honest, each internet connection can send ${REPORTS_PER_HOUR} reports an hour. Please try again later.` },
 });
 
 // ---- helpers
 const isCoarse = (v, max) =>
   typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= max &&
   Math.abs(v * 10 - Math.round(v * 10)) < 1e-6;
+// Rough counts: the exact number never leaves the server, so nobody can watch it
+// tick up by one and learn that a particular person just reported.
+const bandStart = n => COUNT_BANDS.filter(b => b <= n).pop();
+const roughCount = n => {
+  const start = bandStart(n);
+  const next = COUNT_BANDS[COUNT_BANDS.indexOf(start) + 1];
+  return next ? `${start}-${next - 1}` : `${start}+`;
+};
 const wrap = fn => (req, res, next) => fn(req, res, next).catch(next);
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
@@ -136,10 +154,13 @@ app.get('/api/trends', wrap(async (req, res) => {
 
   const trends = counts
     .filter(r => r.current >= MIN_GROUP)
-    .map(r => ({ symptom: r.symptom, count: r.current, direction: direction(r.current, r.previous) }))
-    .sort((a, b) => b.count - a.count);
+    // Sort by rough count, then by a fixed order. Sorting by exact count would give it away.
+    .sort((a, b) => bandStart(b.current) - bandStart(a.current) ||
+      VALID_SYMPTOMS.indexOf(a.symptom) - VALID_SYMPTOMS.indexOf(b.symptom))
+    .map(r => ({ symptom: r.symptom, count: roughCount(r.current), direction: direction(r.current, r.previous) }));
 
-  res.json({ enoughData: true, trends, totalReports: total, window: timeWindow, summary: summarize(trends, timeWindow, total) });
+  const roughTotal = roughCount(total);
+  res.json({ enoughData: true, trends, totalReports: roughTotal, window: timeWindow, summary: summarize(trends, timeWindow, roughTotal) });
 }));
 
 app.get('/api/heatmap', wrap(async (req, res) => {
@@ -160,7 +181,7 @@ app.get('/api/heatmap', wrap(async (req, res) => {
 
   res.json({
     minGroup: MIN_GROUP,
-    points: rows.map(r => ({ lat: Number(r.lat), lng: Number(r.lng), weight: Number(r.weight) })),
+    points: rows.map(r => ({ lat: Number(r.lat), lng: Number(r.lng), weight: bandStart(Number(r.weight)) })), // rough, like the counts
   });
 }));
 
@@ -188,7 +209,7 @@ function direction(current, previous) {
   return 'stable';
 }
 
-function summarize(trends, timeWindow, total) {
+function summarize(trends, timeWindow, roughTotal) {
   const when = { '24h': 'the past 24 hours', '72h': 'the past 3 days', '7d': 'the past week' }[timeWindow];
   const label = s => s.replace(/_/g, ' ');
   const join = names => names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0];
@@ -200,7 +221,7 @@ function summarize(trends, timeWindow, total) {
   if (trends.length) {
     return `The most reported symptoms near you over ${when}: ${join(trends.slice(0, 3).map(t => label(t.symptom)))}.`;
   }
-  return `${total} reports near you over ${when}, but no single symptom stands out yet.`;
+  return `${roughTotal} reports near you over ${when}, but no single symptom stands out yet.`;
 }
 
 // ---- start

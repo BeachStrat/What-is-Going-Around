@@ -206,7 +206,7 @@ function renderTrends(data) {
       <div class="trend-card">
         <div>
           <div class="trend-name">${symptomLabel(t.symptom)}</div>
-          <div class="trend-count">${t.count} report${t.count === 1 ? '' : 's'}</div>
+          <div class="trend-count">${t.count} reports</div>
         </div>
         <span class="trend-direction direction-${t.direction}">
           ${directionIcon(t.direction)} ${t.direction}
@@ -220,8 +220,8 @@ function renderTrends(data) {
     $('#summary-card').classList.remove('hidden');
   }
 
-  if (data.enoughData !== false && data.totalReports > 0) {
-    $('#total-reports').textContent = `${data.totalReports} total report${data.totalReports === 1 ? '' : 's'} in your area`;
+  if (data.enoughData !== false && data.totalReports) {
+    $('#total-reports').textContent = `${data.totalReports} total reports in your area`;
     $('#total-reports').classList.remove('hidden');
   }
 }

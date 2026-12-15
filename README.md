@@ -15,7 +15,7 @@ npm run privacy-check
 
 It scans the code, then starts the real server against a throwaway database and tries to make it record names, emails, IPs, exact GPS, cookies and free text. It dumps every table and every log line to confirm nothing got through. Exit code 0 means all clear.
 
-What the app keeps: symptoms (from a fixed list), optional severity and duration, a ~11 km square, and the hour. Reports are deleted after 30 days. Areas with fewer than 5 reports are never shown. Details: `app/public/privacy.html`.
+What the app keeps: symptoms (from a fixed list), optional severity and duration, a ~11 km square, and the hour. Reports are deleted after 30 days. Areas with fewer than 5 reports are never shown, and counts are only ever rough ("5-9 reports"). One internet connection can send 3 reports an hour. Details: `app/public/privacy.html`.
 
 If a change adds a field, endpoint, log line or outside service, extend `scripts/privacy-check.js` (and `privacy/allowed-external.json` for any new outside site, with the reason).
 

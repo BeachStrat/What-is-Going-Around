@@ -42,12 +42,14 @@ const CANARY = {
 const PRECISE_FRAGMENTS = ['316789', '043217', '42.31', '-83.04'];
 const CANARY_STRINGS = [
   CANARY.name, CANARY.email, CANARY.phone, CANARY.school, 'CANARY_FREE_TEXT', 'Tommy',
-  CANARY.ip, CANARY.ua, CANARY.cookie, 'canary-referrer',
+  '203.0.113', // every test IP starts with this
+  CANARY.ua, CANARY.cookie, 'canary-referrer',
 ];
 const ALLOWED_COLUMNS = new Set([
   'id', 'timestamp', 'reported_hour', 'lat', 'lng', 'symptoms', 'severity', 'duration',
 ]);
 const MIN_CELL = 5; // smallest group the public may ever see
+const MAX_PER_HOUR = 3; // reports one internet connection may send per hour
 
 const results = [];
 function record(part, name, pass, detail) {
@@ -250,7 +252,8 @@ async function partB() {
   };
   const responses = [];
   const post = async (body, xff) => {
-    const r = await request(port, 'POST', '/api/reports', body, { ...spy, 'X-Forwarded-For': xff || CANARY.ip });
+    const ip = xff || CANARY.ip;
+    const r = await request(port, 'POST', '/api/reports', body, { ...spy, 'X-Forwarded-For': ip, 'CF-Connecting-IP': ip });
     responses.push(r); return r;
   };
 
@@ -268,6 +271,32 @@ async function partB() {
   const heatSym = await request(port, 'GET', `/api/heatmap?window=7d&symptom=vomiting`, null, spy);
   const page = await request(port, 'GET', '/', null, spy);
   responses.push(trends, heat, heatSym, page);
+
+  // 5) One connection sending report after report, faking a new X-Forwarded-For each time
+  const spamBody = { lat: 30.0, lng: 30.0, symptoms: ['headache'] };
+  const send = async (cf, xff) => {
+    const r = await request(port, 'POST', '/api/reports', spamBody, { 'X-Forwarded-For': xff, 'CF-Connecting-IP': cf });
+    responses.push(r); return r.status;
+  };
+  const spam = [];
+  for (let i = 0; i < MAX_PER_HOUR + 2; i++) spam.push(await send('203.0.113.100', `203.0.113.${110 + i}`));
+  //    ...and a different family behind the same proxy, who must not be blocked by it
+  const neighbor = await send('203.0.113.101', '203.0.113.110');
+
+  // 6) Rough counts: the public answer must not change when one more person reports
+  const seed = (symptom, n, severity) => db.query(
+    `INSERT INTO reports (lat, lng, symptoms, severity) SELECT 20.0, 20.0, ARRAY[$1::text], $2 FROM generate_series(1, $3::int)`,
+    [symptom, severity, n]);
+  const look = async () => {
+    const t = await request(port, 'GET', '/api/trends?lat=20.0&lng=20.0&window=7d', null, spy);
+    const h = await request(port, 'GET', '/api/heatmap?window=7d', null, spy);
+    responses.push(t, h);
+    return { t: t.json || {}, h: h.json || {}, text: t.text + h.text };
+  };
+  await seed('cough', 7, 'mild'); await seed('fever', 6, 'mild');
+  const before = await look();
+  await seed('fever', 2, 'severe'); // fever overtakes cough: 8 vs 7, total 13 -> 15
+  const after = await look();
 
   // Sanity: did the app actually save the normal report? (otherwise a "pass" means nothing)
   const tables = (await db.query(`SELECT table_name FROM information_schema.tables WHERE table_schema='public'`)).rows.map(r => r.table_name);
@@ -320,9 +349,22 @@ async function partB() {
   const heatPts = [...(heat.json?.points || []), ...(heatSym.json?.points || [])];
   const lonelyOnMap = heatPts.some(p => Math.abs(p.lat - 10) < 0.2 && Math.abs(p.lng - 10) < 0.2);
   const tj = trends.json || {};
-  const lonelyInTrends = (tj.trends || []).length > 0 || Number(tj.totalReports) > 0 || /vomit|1 report/i.test(tj.summary || '');
+  const lonelyInTrends = (tj.trends || []).length > 0 || tj.totalReports != null || /vomit|1 report/i.test(tj.summary || '');
   record('B', `Groups smaller than ${MIN_CELL} reports are never shown publicly`, lonely.status < 300 && !lonelyOnMap && !lonelyInTrends,
     `single report -> HTTP ${lonely.status}; shown on heat map: ${lonelyOnMap ? 'YES' : 'no'}; shown in dashboard: ${lonelyInTrends ? 'YES' : 'no'}`);
+
+  // B6b rough counts only
+  const ROUGH = /^(\d+-\d+|\d+\+)$/;
+  const roughOk = before.t.enoughData === true && before.t.trends.length === 2 &&
+    ROUGH.test(before.t.totalReports) && before.t.trends.every(x => ROUGH.test(x.count));
+  const mapShown = (before.h.points || []).some(p => p.lat === 20 && p.lng === 20);
+  record('B', 'Only rough counts are shown, so one new report can\'t be spotted', roughOk && mapShown && before.text === after.text,
+    `dashboard total "${before.t.totalReports}"; on map: ${mapShown ? 'yes' : 'NO'}; answer after 2 more reports: ${before.text === after.text ? 'identical' : 'CHANGED'}`);
+
+  // B6c one connection can't flood an area
+  const accepted = spam.filter(s => s === 201).length;
+  record('B', `One connection can send at most ${MAX_PER_HOUR} reports an hour`, accepted === MAX_PER_HOUR && spam.slice(MAX_PER_HOUR).every(s => s === 429) && neighbor === 201,
+    `sent ${spam.length}, accepted ${accepted}; neighbor on the same proxy -> HTTP ${neighbor}`);
 
   // B7 nothing personal echoed back, no cookies
   const echoed = responses.filter(r => CANARY_STRINGS.some(s => r.text.includes(s)) || PRECISE_FRAGMENTS.some(f => r.text.includes(f)));
